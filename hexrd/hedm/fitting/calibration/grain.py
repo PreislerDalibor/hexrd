@@ -1,4 +1,5 @@
 import logging
+from typing import cast
 
 import numpy as np
 
@@ -70,30 +71,34 @@ class GrainCalibrator(AbstractGrainCalibrator):
 
         return pick_hkls_dict, pick_xys_dict
 
-    def residual(self):
+    def residual(self) -> np.ndarray:
+        return cast(np.ndarray, self._evaluate_model(sim_only=False))
+
+    def model(self) -> dict[str, list[np.ndarray]]:
+        return cast(dict[str, list[np.ndarray]], self._evaluate_model(sim_only=True))
+
+    def _evaluate_model(
+        self, sim_only: bool
+    ) -> np.ndarray | dict[str, list[np.ndarray]]:
         pick_hkls_dict, pick_xys_dict = self._evaluate()
 
-        return sxcal_obj_func(
-            [self.grain_params],
-            self.instr,
-            pick_xys_dict,
-            pick_hkls_dict,
-            self.bmatx,
-            self.ome_period,
-        )
-
-    def model(self):
-        pick_hkls_dict, pick_xys_dict = self._evaluate()
-
-        return sxcal_obj_func(
-            [self.grain_params],
-            self.instr,
-            pick_xys_dict,
-            pick_hkls_dict,
-            self.bmatx,
-            self.ome_period,
-            sim_only=True,
-        )
+        try:
+            return sxcal_obj_func(
+                [self.grain_params],
+                self.instr,
+                pick_xys_dict,
+                pick_hkls_dict,
+                self.bmatx,
+                self.ome_period,
+                sim_only=sim_only,
+            )
+        except grainutil.InfeasibleHKLError as exc:
+            exc.grain_index = self.index
+            # Map back through _evaluate's NaN filter to the input pick rows.
+            xys = np.asarray(self.data_dict['pick_xys'][exc.detector_key])
+            valid = np.flatnonzero(~np.isnan(xys[:, 0]))
+            exc.reflection_indices = valid[exc.reflection_indices]
+            raise
 
 
 # Objective function for multigrain fitting
@@ -162,18 +167,23 @@ def sxcal_obj_func(
                 tvec_c,
             )
 
-            match_omes, calc_omes_tmp = grainutil.matchOmegas(
-                xyo,
-                ghkls.T,
-                chi,
-                rmat_c,
-                bmat,
-                corrected_wavelength,
-                vInv=vinv_s,
-                beamVec=bvec,
-                etaVec=instr.eta_vector,
-                omePeriod=ome_period,
-            )
+            try:
+                match_omes, calc_omes_tmp = grainutil.matchOmegas(
+                    xyo,
+                    ghkls.T,
+                    chi,
+                    rmat_c,
+                    bmat,
+                    corrected_wavelength,
+                    vInv=vinv_s,
+                    beamVec=bvec,
+                    etaVec=instr.eta_vector,
+                    omePeriod=ome_period,
+                )
+            except grainutil.InfeasibleHKLError as exc:
+                exc.detector_key = det_key
+                exc.grain_index = ig
+                raise
 
             rmat_s_arr = xfcapi.make_sample_rmat(
                 chi, np.ascontiguousarray(calc_omes_tmp)

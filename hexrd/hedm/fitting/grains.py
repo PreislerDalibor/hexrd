@@ -30,6 +30,31 @@ gFlag_ref = np.ones(12, dtype=bool)
 gScl_ref = np.ones(12, dtype=bool)
 
 
+class InfeasibleHKLError(RuntimeError):
+    """Reflections with no real omega solution for the current parameters."""
+
+    def __init__(self, hkls: np.ndarray, reflection_indices: np.ndarray) -> None:
+        self.hkls = hkls
+        self.reflection_indices = reflection_indices
+        self.detector_key: str | None = None
+        # Caller-supplied GrainCalibrator.index, not a calibrator-list position.
+        self.grain_index: int | None = None
+        message = 'Infeasible parameters for hkls:\n'
+        message += ''.join('%d  %d  %d\n' % tuple(hkl) for hkl in self.hkls)
+        message += 'No real omega solution for these reflections.'
+        super().__init__(message)
+
+    def __str__(self) -> str:
+        message = super().__str__()
+        if self.grain_index is not None or self.detector_key is not None:
+            message += f'\nGrain: {self.grain_index}; detector: {self.detector_key}'
+        return message
+
+    def __reduce__(self) -> tuple:
+        # fit_grains also transports exceptions from multiprocessing workers.
+        return type(self), (self.hkls, self.reflection_indices), self.__dict__
+
+
 def fitGrain(
     gFull,
     instrument,
@@ -414,16 +439,8 @@ def matchOmegas(
         eta_vec=etaVec,
     )
     if np.any(np.isnan(oangs0)):
-        # debugging
-        # TODO: remove this
-        # import pdb
-        # pdb.set_trace()
-        nanIdx = np.where(np.isnan(oangs0[:, 0]))[0]
-        errorString = "Infeasible parameters for hkls:\n"
-        for i in range(len(nanIdx)):
-            errorString += "%d  %d  %d\n" % tuple(hkls_idx[:, nanIdx[i]])
-        errorString += "you may need to deselect this hkl family."
-        raise RuntimeError(errorString)
+        nanIdx = np.flatnonzero(np.isnan(oangs0).any(axis=1))
+        raise InfeasibleHKLError(hkls_idx[:, nanIdx].T, nanIdx)
     else:
         # CAPI version gives vstacked angles... must be (2, nhkls)
         calc_omes = np.vstack([oangs0[:, 2], oangs1[:, 2]])

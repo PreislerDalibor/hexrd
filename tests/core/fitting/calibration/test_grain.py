@@ -1,3 +1,5 @@
+import pickle
+
 import pytest
 from unittest.mock import MagicMock, patch
 import numpy as np
@@ -6,6 +8,7 @@ from hexrd.hedm.fitting.calibration.grain import (
     GrainCalibrator,
     sxcal_obj_func,
 )
+from hexrd.hedm.fitting.grains import InfeasibleHKLError
 
 # --- Fixtures ---
 
@@ -104,6 +107,33 @@ def test_model(mock_obj, calibrator):
 
     mock_obj.assert_called_once()
     assert mock_obj.call_args[1].get('sim_only') is True
+
+
+def test_infeasible_spot_context(calibrator: GrainCalibrator) -> None:
+    # One excluded row, then two spots sharing an HKL; only the last fails.
+    calibrator.ome_period = [-np.pi, np.pi]
+    calibrator.data_dict = {
+        'pick_xys': {
+            'det1': np.array([[np.nan] * 3, [10.0, 10.0, 0.0], [20.0, 20.0, 0.0]])
+        },
+        'hkls': {'det1': np.tile([1, 2, 1], (3, 1))},
+    }
+    angles = np.array([[0.0, 0.0, 0.0], [np.nan] * 3])
+    for evaluate in (calibrator.residual, calibrator.model):
+        with (
+            patch(
+                'hexrd.hedm.fitting.grains.xfcapi.oscill_angles_of_hkls',
+                return_value=(angles, angles),
+            ),
+            pytest.raises(InfeasibleHKLError) as caught,
+        ):
+            evaluate()
+        error = pickle.loads(pickle.dumps(caught.value))  # multiprocessing transport
+        assert error.grain_index == 1 and error.detector_key == 'det1'
+        assert 'Grain: 1; detector: det1' in str(error)
+        assert 'hkl family' not in str(error)
+        np.testing.assert_array_equal(error.reflection_indices, [2])
+        np.testing.assert_array_equal(error.hkls, [[1, 2, 1]])
 
 
 # --- Objective Function Tests ---
